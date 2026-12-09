@@ -62,6 +62,9 @@ const form = useForm({
     forma_pago: nota ? nota.forma_pago : cot && tipo.value === '01' ? cot.forma_pago : 'contado',
     cuotas: (nota?.cuotas ?? []).map((q) => ({ monto: q.monto, fecha: new Date(q.fecha + 'T00:00:00') })),
     pagos: [{ medio: 'efectivo', monto: 0, recibido: null, referencia: '' }],
+    // Paga una parte ahora y el resto después (solo clientes autorizados)
+    pago_parcial: false,
+    fecha_saldo: null,
     guia_remision: '',
     orden_compra: '',
     observaciones: origen?.observaciones ?? '',
@@ -264,11 +267,36 @@ const pagosCuadran = computed(() => Math.abs(faltaPagar.value) < 0.01);
 const vuelto = (p) => (p.medio === 'efectivo' && p.recibido ? redondear(p.recibido - (Number(p.monto) || 0)) : 0);
 const efectivoInsuficiente = computed(() => form.pagos.some((p) => p.medio === 'efectivo' && p.recibido && vuelto(p) < 0));
 
-// Con un solo medio de pago, el monto sigue al total automáticamente
+// ================= SALDO PENDIENTE (paga una parte ahora y el resto después) =================
+// Solo para clientes que el administrador autorizó en su ficha
+const puedeDejarSaldo = computed(() => !!cliente.value?.permite_saldo && cliente.value?.numero_documento !== '00000000' && !desdeNota);
+const usaSaldo = computed(() => form.pago_parcial && puedeDejarSaldo.value && form.forma_pago === 'contado');
+const saldoPendiente = computed(() => redondear(totales.value.total - sumaPagos.value));
+const parcialValido = computed(() => sumaPagos.value > 0 && saldoPendiente.value >= 0.01 && !!form.fecha_saldo);
+// Lo que el cliente ya debe de otras ventas (para avisar al venderle)
+const deudaCliente = computed(() => Number(cliente.value?.deuda) || 0);
+
+watch(puedeDejarSaldo, (si) => {
+    if (!si) form.pago_parcial = false;
+});
+watch(
+    () => form.pago_parcial,
+    (si) => {
+        if (si) {
+            form.fecha_saldo = form.fecha_saldo ?? sumarDias(1);
+            if (form.pagos.length === 1) form.pagos[0].monto = null; // que escriba cuánto paga ahora
+        } else {
+            form.fecha_saldo = null;
+            if (form.pagos.length === 1) form.pagos[0].monto = redondear(totales.value.total);
+        }
+    },
+);
+
+// Con un solo medio de pago, el monto sigue al total automáticamente (salvo que pague solo una parte)
 watch(
     () => totales.value.total,
     (t) => {
-        if (form.pagos.length === 1) form.pagos[0].monto = redondear(t);
+        if (form.pagos.length === 1 && !form.pago_parcial) form.pagos[0].monto = redondear(t);
     },
     { immediate: true },
 );
@@ -276,7 +304,7 @@ watch(
 const agregarPago = () => form.pagos.push({ medio: 'yape', monto: Math.max(faltaPagar.value, 0), recibido: null, referencia: '' });
 const quitarPago = (i) => {
     form.pagos.splice(i, 1);
-    if (form.pagos.length === 1) form.pagos[0].monto = redondear(totales.value.total);
+    if (form.pagos.length === 1 && !form.pago_parcial) form.pagos[0].monto = redondear(totales.value.total);
 };
 
 // ================= EMITIR =================
@@ -288,7 +316,7 @@ const puedeEmitir = computed(
         form.serie_id &&
         (!requiereReceta.value || form.receta_verificada) &&
         (form.forma_pago === 'contado'
-            ? desdeNota || (props.cajaAbierta && pagosCuadran.value && !efectivoInsuficiente.value) // la nota ya se cobró
+            ? desdeNota || (props.cajaAbierta && (usaSaldo.value ? parcialValido.value : pagosCuadran.value) && !efectivoInsuficiente.value) // la nota ya se cobró
             : cuotasCuadran.value && !creditoSinCliente.value) &&
         !boletaSinIdentificar.value &&
         !(esFactura.value && avisoCliente.value),
@@ -302,6 +330,7 @@ const emitir = () => {
         message:
             `Se emitirá la ${nombreTipo.value} serie ${serieElegida.value?.serie} por ${soles(totales.value.total)} a ${cliente.value.razon_social}` +
             (desdeNota ? ` en reemplazo de la nota de venta ${nota.numero}, que quedará anulada (sin volver a cobrar ni a descontar stock)` : '') +
+            (usaSaldo.value ? `. Paga ahora ${soles(sumaPagos.value)} y queda debiendo ${soles(saldoPendiente.value)} para el ${form.fecha_saldo.toLocaleDateString('es-PE')}` : '') +
             (esInterno.value ? '. Es un documento interno: no se envía a SUNAT. ¿Continuar?' : ' y se enviará a SUNAT. ¿Continuar?'),
         icon: esInterno.value ? 'pi pi-file' : 'pi pi-send',
         acceptProps: { label: esInterno.value ? 'Registrar' : 'Emitir y enviar' },
@@ -311,6 +340,8 @@ const emitir = () => {
                 .transform((d) => ({
                     ...d,
                     cliente_id: cliente.value?.id,
+                    pago_parcial: usaSaldo.value,
+                    fecha_saldo: usaSaldo.value ? aFechaISO(d.fecha_saldo) : null,
                     cuotas: d.forma_pago === 'credito' ? d.cuotas.map((c) => ({ monto: c.monto, fecha_vencimiento: aFechaISO(c.fecha) })) : [],
                     pagos:
                         d.forma_pago === 'contado' && !desdeNota
@@ -596,6 +627,12 @@ const emitir = () => {
                     <Message v-if="creditoSinCliente" severity="warn" size="small">Para vender al crédito elige un cliente identificado (no "Clientes varios").</Message>
                     <Message v-if="form.errors.forma_pago" severity="error" size="small">{{ form.errors.forma_pago }}</Message>
 
+                    <!-- Recordatorio: el cliente ya debe de otras ventas -->
+                    <Message v-if="deudaCliente > 0.009" severity="warn" size="small">
+                        Este cliente debe {{ soles(deudaCliente) }} de ventas anteriores.
+                        <Link href="/cobranzas" class="font-semibold underline">Ver en Cobranzas</Link>
+                    </Message>
+
                     <!-- Sin caja abierta no se puede cobrar al contado -->
                     <Message v-if="form.forma_pago === 'contado' && !cajaAbierta && !desdeNota" severity="warn" size="small">
                         No tienes tu caja abierta. <Link href="/caja" class="font-semibold underline">Abre tu caja</Link> para cobrar al contado.
@@ -621,7 +658,7 @@ const emitir = () => {
                                     locale="en-US"
                                     :minFractionDigits="2"
                                     :maxFractionDigits="2"
-                                    :disabled="form.pagos.length === 1"
+                                    :disabled="form.pagos.length === 1 && !usaSaldo"
                                     inputClass="w-28 text-right"
                                 />
                                 <Button v-if="form.pagos.length > 1" icon="pi pi-times" text rounded severity="secondary" @click="quitarPago(i)" />
@@ -635,9 +672,34 @@ const emitir = () => {
                             </div>
                             <InputText v-else v-model="p.referencia" placeholder="N° de operación (opcional)" maxlength="50" fluid size="small" />
                         </div>
+                        <!-- Cliente de confianza: paga una parte ahora y el resto después -->
+                        <div v-if="puedeDejarSaldo" class="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                            <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+                                <Checkbox v-model="form.pago_parcial" binary />
+                                Paga solo una parte (completa después)
+                            </label>
+                            <template v-if="usaSaldo">
+                                <p class="text-xs text-slate-600">Escribe arriba cuánto paga ahora. El resto queda en Cobranzas con la fecha que indiques.</p>
+                                <div class="flex items-center gap-2 text-sm">
+                                    <span class="flex-1">
+                                        Queda debiendo <b :class="saldoPendiente > 0 ? 'text-amber-700' : 'text-red-600'">{{ soles(Math.max(saldoPendiente, 0)) }}</b> para el
+                                    </span>
+                                    <DatePicker v-model="form.fecha_saldo" dateFormat="dd/mm/yy" :minDate="sumarDias(1)" class="w-36" fluid />
+                                </div>
+                                <small v-if="sumaPagos <= 0" class="text-red-600 block">Indica cuánto paga ahora.</small>
+                                <small v-else-if="saldoPendiente < 0.01" class="text-red-600 block">Si paga todo, desmarca esta opción.</small>
+                                <small v-if="esFactura" class="text-slate-500 block">
+                                    En la factura, SUNAT pide indicar la venta como crédito por el saldo: el sistema lo hace automáticamente.
+                                </small>
+                                <small v-else class="text-slate-500 block">
+                                    {{ esInterno ? 'La nota de venta' : 'La boleta' }} sale por el total y como contado; el saldo solo se controla aquí.
+                                </small>
+                                <small class="text-red-600 block">{{ form.errors.fecha_saldo }}</small>
+                            </template>
+                        </div>
                         <div class="flex items-center justify-between">
                             <Button label="Agregar otro medio" icon="pi pi-plus" text size="small" @click="agregarPago" />
-                            <small v-if="!pagosCuadran" class="text-red-600">
+                            <small v-if="!pagosCuadran && !usaSaldo" class="text-red-600">
                                 {{ faltaPagar > 0 ? 'Falta asignar ' + soles(faltaPagar) : 'Excede el total en ' + soles(-faltaPagar) }}
                             </small>
                         </div>

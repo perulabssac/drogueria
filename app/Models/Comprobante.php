@@ -49,7 +49,7 @@ class Comprobante extends Model
     // saldo: lo que el cliente aún debe de una venta al crédito (0 en ventas al contado)
     protected $fillable = [
         'sucursal_id', 'user_id', 'vendedor_id', 'cliente_id', 'tipo_comprobante', 'serie', 'correlativo',
-        'fecha_emision', 'moneda', 'forma_pago', 'fecha_vencimiento', 'guia_remision', 'orden_compra',
+        'fecha_emision', 'moneda', 'forma_pago', 'pago_parcial', 'fecha_vencimiento', 'guia_remision', 'orden_compra',
         'observaciones', 'op_gravadas', 'op_exoneradas', 'op_inafectas', 'op_gratuitas',
         'igv', 'total', 'saldo', 'comprobante_referencia_id', 'motivo_codigo', 'motivo_descripcion',
         'estado', 'sunat_codigo', 'sunat_descripcion', 'sunat_observaciones', 'hash', 'resumen', 'ticket',
@@ -65,7 +65,7 @@ class Comprobante extends Model
     ];
 
     // Campos calculados que se envían a Vue junto con el comprobante
-    protected $appends = ['numero', 'tipo_nombre'];
+    protected $appends = ['numero', 'tipo_nombre', 'condicion_texto', 'mostrar_cuotas'];
 
     protected static function booted(): void
     {
@@ -83,6 +83,7 @@ class Comprobante extends Model
             'enviado_at' => 'datetime',
             'baja_at' => 'datetime',
             'sunat_observaciones' => 'array',
+            'pago_parcial' => 'boolean',
             'op_gravadas' => 'decimal:2',
             'op_exoneradas' => 'decimal:2',
             'op_inafectas' => 'decimal:2',
@@ -217,6 +218,30 @@ class Comprobante extends Model
         $tipo = (string) $this->tipo_comprobante;
 
         return self::TIPOS[$tipo] ?? $tipo;
+    }
+
+    /**
+     * Venta con saldo pendiente en boleta o nota de venta: se imprime y se informa como CONTADO;
+     * el saldo solo se controla en el sistema (Cobranzas). En factura va como crédito (lo exige SUNAT).
+     */
+    public function esSaldoInterno(): bool
+    {
+        return ! empty($this->attributes['pago_parcial'])
+            && ($this->attributes['tipo_comprobante'] ?? null) !== '01';
+    }
+
+    /** Condición de pago que se imprime en el comprobante. */
+    public function getCondicionTextoAttribute(): string
+    {
+        $credito = ($this->attributes['forma_pago'] ?? null) === 'credito';
+
+        return $credito && ! $this->esSaldoInterno() ? 'CRÉDITO' : 'CONTADO';
+    }
+
+    /** ¿Se imprimen las cuotas? (no en boletas o notas con saldo interno) */
+    public function getMostrarCuotasAttribute(): bool
+    {
+        return ! $this->esSaldoInterno();
     }
 
     public function esNota(): bool

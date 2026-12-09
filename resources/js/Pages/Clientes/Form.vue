@@ -25,7 +25,7 @@ const c = props.cliente;
 const campos = {
     tipo_documento: '6', numero_documento: '', razon_social: '', nombre_comercial: '',
     direccion: '', distrito: '', provincia: '', departamento: '',
-    telefono: '', email: '', contacto: '', dias_credito: 0, limite_credito: 0, observaciones: '', activo: true,
+    telefono: '', email: '', contacto: '', dias_credito: 0, limite_credito: 0, permite_saldo: false, observaciones: '', activo: true,
 };
 const form = useForm(Object.fromEntries(Object.entries(campos).map(([k, v]) => [k, c?.[k] ?? v])));
 form.limite_credito = Number(form.limite_credito);
@@ -188,6 +188,17 @@ const titulo = computed(() => (editando.value ? c.razon_social : 'Nuevo cliente'
                         <label class="text-sm">Límite de crédito</label>
                         <InputNumber v-model="form.limite_credito" prefix="S/ " locale="en-US" :minFractionDigits="2" :min="0" :disabled="!puedeEditarCredito" fluid />
                     </div>
+                    <!-- Cliente de confianza: puede pagar una parte y completar después (ej. al recibir la mercadería) -->
+                    <div class="sm:col-span-2 xl:col-span-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                        <ToggleSwitch v-model="form.permite_saldo" :disabled="!puedeEditarCredito" />
+                        <div class="text-sm">
+                            <p class="font-medium">Puede dejar saldo pendiente</p>
+                            <p class="text-slate-600">
+                                Al venderle, puede pagar una parte y completar después (por ejemplo, al recibir la mercadería).
+                                El saldo queda en <b>Cobranzas</b> y el sistema lo recuerda. Respeta el límite de crédito.
+                            </p>
+                        </div>
+                    </div>
                     <template v-if="editando">
                         <div>
                             <p class="text-sm">Deuda actual</p>
@@ -221,4 +232,4 @@ const titulo = computed(() => (editando.value ? c.razon_social : 'Nuevo cliente'
             </div>
         </form>
     </AppLayout>
-</template>
+</template>

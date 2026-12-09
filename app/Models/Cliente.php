@@ -24,7 +24,7 @@ class Cliente extends Model
     protected $fillable = [
         'tipo_documento', 'numero_documento', 'razon_social', 'nombre_comercial',
         'direccion', 'distrito', 'provincia', 'departamento', 'ubigeo', 'ciudad',
-        'email', 'telefono', 'contacto', 'dias_credito', 'limite_credito',
+        'email', 'telefono', 'contacto', 'dias_credito', 'limite_credito', 'permite_saldo',
         'estado_sunat', 'condicion_sunat', 'verificado_at', 'observaciones', 'activo',
     ];
 
@@ -33,6 +33,7 @@ class Cliente extends Model
         return [
             'dias_credito' => 'integer',
             'limite_credito' => 'decimal:2',
+            'permite_saldo' => 'boolean',
             'verificado_at' => 'datetime',
             'activo' => 'boolean',
         ];
@@ -86,13 +87,34 @@ class Cliente extends Model
         return null;
     }
 
-    /** Lo que el cliente debe en total (ventas al crédito con saldo). */
+    /**
+     * Lo que el cliente debe en total: ventas al crédito y ventas con saldo pendiente
+     * (estas últimas se guardan también como crédito internamente).
+     */
     public function deuda(): float
     {
         return round((float) $this->comprobantes()
             ->where('forma_pago', 'credito')
             ->validos()
             ->sum('saldo'), 2);
+    }
+
+    /** Comprobantes que aún debe (para el aviso al venderle otra vez). */
+    public function pendientes(): array
+    {
+        return $this->comprobantes()
+            ->where('forma_pago', 'credito')
+            ->validos()
+            ->where('saldo', '>', 0)
+            ->orderBy('fecha_vencimiento')
+            ->get(['id', 'tipo_comprobante', 'serie', 'correlativo', 'saldo', 'fecha_vencimiento'])
+            ->map(fn (Comprobante $c) => [
+                'id' => $c->id,
+                'numero' => $c->numero,
+                'saldo' => (float) $c->saldo,
+                'vence' => $c->fecha_vencimiento?->toDateString(),
+            ])
+            ->all();
     }
 
     /** ¿Tiene alguna venta al crédito con cuotas ya vencidas y sin pagar? */
@@ -104,14 +126,14 @@ class Cliente extends Model
             ->where('saldo', '>', 0)
             ->get(['id', 'total', 'saldo'])
             ->contains(function (Comprobante $c) {
-                // Consulta directa (la relación cuotas() tiene orderBy, que MySQL no acepta con SUM)
-                $vencidoHastaHoy = (float) ComprobanteCuota::query()
-                    ->where('comprobante_id', $c->id)
-                    ->where('fecha_vencimiento', '<', today()->toDateString())
-                    ->sum('monto');
+                // Consultas directas (la relación cuotas() tiene orderBy, que MySQL no acepta con SUM)
+                $cuotas = ComprobanteCuota::query()->where('comprobante_id', $c->id);
+                $vencidoHastaHoy = (float) (clone $cuotas)->where('fecha_vencimiento', '<', today()->toDateString())->sum('monto');
 
-                // Lo ya pagado se aplica a las cuotas más antiguas primero
-                return $vencidoHastaHoy > ((float) $c->total - (float) $c->saldo) + 0.009;
+                // Lo pagado de las cuotas (sin contar el pago inicial) se aplica a las más antiguas primero
+                $pagadoDeCuotas = (float) $cuotas->sum('monto') - (float) $c->saldo;
+
+                return $vencidoHastaHoy > $pagadoDeCuotas + 0.009;
             });
     }
 }

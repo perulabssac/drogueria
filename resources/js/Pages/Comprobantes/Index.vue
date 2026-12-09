@@ -98,7 +98,7 @@ watch([tipo, estado, desde, hasta], () => recargar());
                 </Column>
                 <Column header="Pago">
                     <template #body="{ data }">
-                        <Tag v-if="data.forma_pago === 'credito'" :value="'Crédito · ' + fecha(data.fecha_vencimiento)" severity="warn" />
+                        <Tag v-if="data.forma_pago === 'credito'" :value="(data.pago_parcial ? 'Saldo · ' : 'Crédito · ') + fecha(data.fecha_vencimiento)" severity="warn" />
                         <span v-else class="text-slate-500">Contado</span>
                     </template>
                 </Column>
@@ -118,4 +118,4 @@ watch([tipo, estado, desde, hasta], () => recargar());
             </DataTable>
         </div>
     </AppLayout>
-</template>
+</template>

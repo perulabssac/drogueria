@@ -18,7 +18,7 @@ use Inertia\Response;
  */
 class ClienteController extends Controller
 {
-    private const CAMPOS_JSON = ['id', 'tipo_documento', 'numero_documento', 'razon_social', 'direccion', 'dias_credito', 'limite_credito', 'estado_sunat', 'condicion_sunat'];
+    private const CAMPOS_JSON = ['id', 'tipo_documento', 'numero_documento', 'razon_social', 'direccion', 'dias_credito', 'limite_credito', 'permite_saldo', 'estado_sunat', 'condicion_sunat'];
 
     public function index(Request $request): Response
     {
@@ -98,6 +98,8 @@ class ClienteController extends Controller
         return response()->json(
             Cliente::query()
                 ->where('activo', true)
+                // Lo que debe (ventas al crédito o con saldo pendiente): se avisa al venderle
+                ->withSum(['comprobantes as deuda' => fn ($c) => $c->where('forma_pago', 'credito')->validos()], 'saldo')
                 ->when($request->filled('tipo'), fn ($b) => $b->where('tipo_documento', $request->string('tipo')->toString()))
                 ->where(fn ($w) => $w->where('numero_documento', 'like', "{$q}%")
                     ->orWhere('razon_social', 'like', "%{$q}%")
@@ -118,7 +120,7 @@ class ClienteController extends Controller
         ['cliente' => $cliente, 'nuevo' => $nuevo] = $servicio->buscarOCrear($request->string('numero')->toString());
 
         return response()->json([
-            'cliente' => $cliente->only(self::CAMPOS_JSON),
+            'cliente' => [...$cliente->only(self::CAMPOS_JSON), 'deuda' => $cliente->deuda()],
             'nuevo' => $nuevo,
             'aviso' => $cliente->problemaSunat(),
         ], $nuevo ? 201 : 200);
@@ -181,6 +183,8 @@ class ClienteController extends Controller
                 $reglas += [
                     'dias_credito' => ['required', 'integer', 'min:0', 'max:365'],
                     'limite_credito' => ['required', 'numeric', 'min:0', 'max:9999999'],
+                    // Puede pagar una parte y dejar el resto pendiente (ej. al recibir la mercadería)
+                    'permite_saldo' => ['boolean'],
                 ];
             }
         }
@@ -196,4 +200,4 @@ class ClienteController extends Controller
 
         return $datos;
     }
-}
+}

@@ -55,14 +55,6 @@ class CobranzaService
     /** Motivo por el que no se puede cobrar este comprobante (null si se puede). */
     public static function impedimento(Comprobante $comprobante, User $usuario): ?string
     {
-                if (! $comprobante->tieneValidez()) {
-            return $comprobante->estado === 'anulado'
-                ? 'Este comprobante fue dado de baja ante SUNAT: ya no genera deuda.'
-                : 'SUNAT rechazó este comprobante: no genera deuda. Emite una nueva venta.';
-        }
-        if ($comprobante->baja_estado === 'enviada') {
-            return 'Este comprobante tiene una comunicación de baja en proceso.';
-        }
         if (! $comprobante->tieneValidez()) {
             return $comprobante->estado === 'anulado'
                 ? 'Este comprobante fue dado de baja ante SUNAT: ya no genera deuda.'
@@ -85,7 +77,9 @@ class CobranzaService
     public static function cuotas(Comprobante $comprobante): array
     {
         $comprobante->loadMissing('cuotas');
-        $aplicado = round((float) $comprobante->total - (float) $comprobante->saldo, 2);
+        // Lo aplicado a las cuotas = lo que suman las cuotas − lo que aún se debe.
+        // (Si el cliente pagó una parte al comprar, ese pago inicial no está en las cuotas.)
+        $aplicado = round(max(0, (float) $comprobante->cuotas->sum('monto') - (float) $comprobante->saldo), 2);
         $hoy = today();
 
         return $comprobante->cuotas->map(function ($cuota) use (&$aplicado, $hoy) {
@@ -165,4 +159,4 @@ class CobranzaService
             return $pago;
         });
     }
-}
+}

@@ -330,7 +330,16 @@ const enviarWhatsapp = () => {
             </div>
             <div>
                 <p class="text-xs text-slate-500">Condición</p>
-                <p class="font-medium">{{ c.forma_pago === 'credito' ? 'Crédito · vence ' + fecha(c.fecha_vencimiento) : 'Contado' }}</p>
+                <p class="font-medium">
+                    {{
+                        c.pago_parcial
+                            ? 'Pagó una parte · saldo para el ' + fecha(c.fecha_vencimiento)
+                            : c.forma_pago === 'credito'
+                              ? 'Crédito · vence ' + fecha(c.fecha_vencimiento)
+                              : 'Contado'
+                    }}
+                </p>
+                <p v-if="c.pago_parcial && c.tipo_comprobante !== '01'" class="text-xs text-slate-500">En el comprobante figura como contado; el saldo se controla en Cobranzas.</p>
             </div>
             <div>
                 <p class="text-xs text-slate-500">Vendedor</p>
@@ -391,9 +400,9 @@ const enviarWhatsapp = () => {
         <div class="grid md:grid-cols-2 gap-6">
             <!-- Cuotas (venta al crédito) -->
             <section v-if="c.cuotas?.length" class="bg-white rounded-xl border border-slate-200 p-5 text-sm self-start">
-                <h2 class="font-semibold mb-3">Cuotas</h2>
+                <h2 class="font-semibold mb-3">{{ c.pago_parcial ? 'Saldo por cobrar' : 'Cuotas' }}</h2>
                 <div v-for="q in c.cuotas" :key="q.id" class="flex justify-between py-1 border-b border-slate-100 last:border-0">
-                    <span>Cuota {{ q.numero }} · vence {{ fecha(q.fecha_vencimiento) }}</span>
+                    <span>{{ c.pago_parcial ? 'Saldo' : 'Cuota ' + q.numero }} · vence {{ fecha(q.fecha_vencimiento) }}</span>
                     <span class="font-medium">{{ soles(q.monto) }}</span>
                 </div>
                 <!-- Lo que el cliente aún debe (se actualiza con cada cobro) -->

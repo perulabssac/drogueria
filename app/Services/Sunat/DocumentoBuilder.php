@@ -123,9 +123,13 @@ class DocumentoBuilder
     {
         $factura = (new Invoice())->setTipoOperacion('0101'); // venta interna
 
-        if ($c->esCredito()) {
+        // Solo la factura informa la forma de pago (R.S. 193-2020/SUNAT). La boleta va siempre como contado:
+        // si quedó un saldo por cobrar, se controla en el sistema.
+        // En crédito se informa el monto neto PENDIENTE (las cuotas): si el cliente pagó una parte al
+        // emitir, ese pago inicial no va en el crédito.
+        if ($c->esCredito() && $c->tipo_comprobante === '01') {
             $factura
-                ->setFormaPago(new FormaPagoCredito((float) $c->total))
+                ->setFormaPago(new FormaPagoCredito(round((float) $c->cuotas->sum('monto'), 2)))
                 ->setCuotas($c->cuotas->map(fn ($cuota) => (new Cuota())
                     ->setMonto((float) $cuota->monto)
                     ->setFechaPago(new DateTime($cuota->fecha_vencimiento->format('Y-m-d'))))->all());
@@ -224,4 +228,4 @@ class DocumentoBuilder
 
         return $leyendas;
     }
-}
+}

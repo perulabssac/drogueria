@@ -39,6 +39,8 @@ class VentaService
      * @param  array  $datos  serie_id, cliente_id, vendedor_id, forma_pago, cuotas[], pagos[], guia_remision,
      *                        orden_compra, observaciones, receta_verificada, cotizacion_id, nota_venta_id, items[]
      *                        nota_venta_id: convierte esa nota de venta en esta boleta o factura (ver convertirNota)
+     *                        pago_parcial + fecha_saldo: el cliente paga una parte ahora (pagos[]) y el resto
+     *                        después; se guarda como deuda en Cobranzas (ver registrarPagoParcial)
      *                        items[]: producto_id, cantidad, por_fraccion, precio_unitario, bonificacion
      *                        pagos[]: medio, monto, recibido, referencia
      */
@@ -51,6 +53,8 @@ class VentaService
             $esFactura = $tipo === '01';
             $esBoleta = $tipo === '03';
             $esCredito = ($datos['forma_pago'] ?? 'contado') === 'credito';
+            // Paga una parte ahora y el resto después (ej. al recibir la mercadería)
+            $pagoParcial = ! $esCredito && ! empty($datos['pago_parcial']) && empty($datos['nota_venta_id']);
 
             if (! in_array($tipo, ['01', '03', Comprobante::NOTA_VENTA], true)) {
                 throw ValidationException::withMessages(['serie_id' => 'Esa serie no es de venta.']);
@@ -88,6 +92,10 @@ class VentaService
             // para que esta venta la tome otra vez (normalmente de los mismos lotes)
             $nota = ! empty($datos['nota_venta_id']) ? $this->prepararConversion((int) $datos['nota_venta_id'], $tipo, $esCredito, $usuario) : null;
 
+            if ($pagoParcial) {
+                $this->validarSaldoPermitido($cliente);
+            }
+
             // El dinero de las ventas al contado entra a la caja de quien cobra
             // (al convertir una nota no entra dinero nuevo: se trasladan sus pagos)
             $caja = $esCredito || $nota ? null : $this->cajas->requerirAbierta($usuario, 'pagos');
@@ -114,7 +122,10 @@ class VentaService
                 'fecha_emision' => now(),
                 // SUNAT rechaza el XML si no lleva la moneda (código 2070)
                 'moneda' => 'PEN',
-                'forma_pago' => $datos['forma_pago'] ?? 'contado',
+                // Con saldo pendiente se guarda como crédito (así aparece en Cobranzas y en la deuda del cliente).
+                // La boleta igual se informa a SUNAT como contado; la factura, como crédito por lo pendiente.
+                'forma_pago' => $pagoParcial ? 'credito' : ($datos['forma_pago'] ?? 'contado'),
+                'pago_parcial' => $pagoParcial,
                 'guia_remision' => $datos['guia_remision'] ?? null,
                 'orden_compra' => $datos['orden_compra'] ?? null,
                 'observaciones' => $datos['observaciones'] ?? null,
@@ -138,9 +149,13 @@ class VentaService
             }
 
             // ===== NUEVO: límite de crédito del cliente (0 = sin tope) =====
-            if ($esCredito && (float) $cliente->limite_credito > 0) {
-                // Esta venta aún tiene saldo 0; si viene de una nota, la deuda de la nota se reemplaza por esta
-                $deudaTotal = $cliente->deuda() + (float) $comprobante->total
+            if (($esCredito || $pagoParcial) && (float) $cliente->limite_credito > 0) {
+                // Esta venta aún tiene saldo 0; si viene de una nota, la deuda de la nota se reemplaza por esta.
+                // Con pago parcial, la deuda nueva es solo lo que queda pendiente.
+                $nuevaDeuda = $pagoParcial
+                    ? (float) $comprobante->total - round(collect($datos['pagos'] ?? [])->sum(fn ($p) => (float) $p['monto']), 2)
+                    : (float) $comprobante->total;
+                $deudaTotal = $cliente->deuda() + $nuevaDeuda
                     - ($nota && (int) $nota->cliente_id === (int) $cliente->id ? (float) $nota->saldo : 0);
                 if ($deudaTotal > (float) $cliente->limite_credito + 0.009) {
                     throw ValidationException::withMessages([
@@ -157,7 +172,9 @@ class VentaService
                 ]);
             }
 
-            if ($comprobante->esCredito()) {
+            if ($pagoParcial) {
+                $this->registrarPagoParcial($comprobante, $datos, $usuario, $caja);
+            } elseif ($comprobante->esCredito()) {
                 $this->registrarCuotas($comprobante, $datos['cuotas'] ?? []);
                 // Al crédito: el cliente debe todo hasta que se registren sus cobros (módulo Cobranzas)
                 $comprobante->update(['saldo' => $comprobante->total]);
@@ -205,9 +222,16 @@ class VentaService
         if ($impedimento = $nota->impedimentoConversion()) {
             throw ValidationException::withMessages(['nota_venta_id' => $impedimento]);
         }
-        if ($esCredito !== $nota->esCredito()) {
+        // Nota con saldo pendiente: se convierte cuando ya está pagada por completo (como venta al contado)
+        if ($nota->pago_parcial && (float) $nota->saldo > 0.009) {
             throw ValidationException::withMessages([
-                'forma_pago' => 'La condición de pago debe ser la misma de la nota de venta ('.($nota->esCredito() ? 'crédito' : 'contado').').',
+                'nota_venta_id' => 'La nota aún tiene un saldo de S/ '.number_format((float) $nota->saldo, 2).'. Cóbralo en Cobranzas y luego conviértela.',
+            ]);
+        }
+        $notaEsCredito = $nota->esCredito() && ! $nota->pago_parcial;
+        if ($esCredito !== $notaEsCredito) {
+            throw ValidationException::withMessages([
+                'forma_pago' => 'La condición de pago debe ser la misma de la nota de venta ('.($notaEsCredito ? 'crédito' : 'contado').').',
             ]);
         }
 
@@ -302,14 +326,19 @@ class VentaService
      * Venta al contado: los pagos (uno o varios medios) deben cubrir exactamente el total.
      * En efectivo se guarda lo recibido para calcular el vuelto.
      */
-    private function registrarPagos(Comprobante $comprobante, array $pagos, User $usuario, Caja $caja): void
+    private function registrarPagos(Comprobante $comprobante, array $pagos, User $usuario, Caja $caja, bool $parcial = false): void
     {
         if (! $pagos) {
             throw ValidationException::withMessages(['pagos' => 'Indica con qué medio se pagó la venta.']);
         }
 
         $suma = round(collect($pagos)->sum(fn ($p) => (float) $p['monto']), 2);
-        if (abs($suma - (float) $comprobante->total) > 0.009) {
+        if ($parcial && ($suma <= 0 || $suma > (float) $comprobante->total - 0.01)) {
+            throw ValidationException::withMessages([
+                'pagos' => 'Con saldo pendiente, lo que paga ahora debe ser mayor a cero y menor que el total (S/ '.number_format((float) $comprobante->total, 2).').',
+            ]);
+        }
+        if (! $parcial && abs($suma - (float) $comprobante->total) > 0.009) {
             throw ValidationException::withMessages([
                 'pagos' => "Los pagos suman S/ {$suma} y el total es S/ {$comprobante->total}: deben ser iguales.",
             ]);
@@ -334,6 +363,48 @@ class VentaService
                 'fecha' => now(),
             ]);
         }
+    }
+
+    /**
+     * El cliente puede dejar saldo solo si está identificado, si el administrador lo autorizó
+     * en su ficha y si no tiene deudas vencidas.
+     */
+    private function validarSaldoPermitido(Cliente $cliente): void
+    {
+        if ($cliente->esClientesVarios()) {
+            throw ValidationException::withMessages(['cliente_id' => 'Para dejar saldo pendiente identifica al cliente (no "Clientes varios").']);
+        }
+        if (! $cliente->permite_saldo) {
+            throw ValidationException::withMessages([
+                'pagos' => 'Este cliente no está autorizado para dejar saldo. El administrador puede habilitarlo en su ficha (Clientes → Crédito).',
+            ]);
+        }
+        if ($cliente->tieneDeudaVencida()) {
+            throw ValidationException::withMessages([
+                'pagos' => 'El cliente tiene saldos vencidos sin pagar. Cóbrale lo pendiente (menú Cobranzas) antes de dejarle otro saldo.',
+            ]);
+        }
+    }
+
+    /**
+     * Paga una parte ahora (entra a la caja como venta) y el resto queda como una cuota con fecha
+     * (ej. cuando se entrega la mercadería). El saldo se cobra después desde Cobranzas.
+     */
+    private function registrarPagoParcial(Comprobante $comprobante, array $datos, User $usuario, Caja $caja): void
+    {
+        $this->registrarPagos($comprobante, $datos['pagos'] ?? [], $usuario, $caja, parcial: true);
+
+        // Consulta directa (la relación pagos() tiene orderBy, que MySQL no acepta con SUM)
+        $pagado = round((float) ComprobantePago::query()->where('comprobante_id', $comprobante->id)->sum('monto'), 2);
+        $pendiente = round((float) $comprobante->total - $pagado, 2);
+        $fecha = $datos['fecha_saldo'] ?? null;
+
+        if (! $fecha || strtotime($fecha) <= strtotime($comprobante->fecha_emision->toDateString())) {
+            throw ValidationException::withMessages(['fecha_saldo' => 'Indica para cuándo queda el pago del saldo (desde mañana).']);
+        }
+
+        $comprobante->cuotas()->create(['numero' => 1, 'monto' => $pendiente, 'fecha_vencimiento' => $fecha]);
+        $comprobante->update(['fecha_vencimiento' => $fecha, 'saldo' => $pendiente]);
     }
 
     /** Las cuotas deben sumar exactamente el total (SUNAT lo valida). */

@@ -21,11 +21,19 @@ class CobranzaController extends Controller
     private const CUOTAS_VENCIDAS_SQL = '(select coalesce(sum(cc.monto), 0) from comprobante_cuotas cc
         where cc.comprobante_id = comprobantes.id and cc.fecha_vencimiento < ?)';
 
+    /**
+     * Lo ya pagado de las cuotas = suma de todas las cuotas − saldo.
+     * (Si el cliente pagó una parte al comprar, ese pago inicial no está en las cuotas.)
+     */
+    private const PAGADO_CUOTAS_SQL = '((select coalesce(sum(ct.monto), 0) from comprobante_cuotas ct
+        where ct.comprobante_id = comprobantes.id) - comprobantes.saldo)';
+
     public function index(Request $request): Response
     {
         $hoy = today()->toDateString();
         $estado = $request->input('estado', 'pendientes');
         $vencidas = self::CUOTAS_VENCIDAS_SQL;
+        $pagadoCuotas = self::PAGADO_CUOTAS_SQL;
 
         // Ventas al crédito válidas de la sucursal
         $base = fn () => Comprobante::query()
@@ -38,7 +46,7 @@ class CobranzaController extends Controller
             ->when($estado === 'pendientes', fn ($q) => $q->where('saldo', '>', 0))
             // Vencida: lo que ya debió pagarse supera lo pagado
             ->when($estado === 'vencidas', fn ($q) => $q->where('saldo', '>', 0)
-                ->whereRaw("{$vencidas} > comprobantes.total - comprobantes.saldo + 0.009", [$hoy]))
+                ->whereRaw("{$vencidas} > {$pagadoCuotas} + 0.009", [$hoy]))
             ->when($estado === 'canceladas', fn ($q) => $q->where('saldo', '<=', 0))
             ->when($request->filled('buscar'), function ($q) use ($request) {
                 $b = trim($request->string('buscar')->toString());
@@ -76,7 +84,7 @@ class CobranzaController extends Controller
         // Resumen de toda la cartera pendiente (sin filtros)
         $r = $base()->where('saldo', '>', 0)
             ->selectRaw("count(*) as cuentas, count(distinct cliente_id) as clientes, coalesce(sum(saldo), 0) as por_cobrar,
-                coalesce(sum(greatest(0, least(saldo, {$vencidas} - (total - saldo)))), 0) as vencido", [$hoy])
+                coalesce(sum(greatest(0, least(saldo, {$vencidas} - {$pagadoCuotas}))), 0) as vencido", [$hoy])
             ->toBase()
             ->first();
 
@@ -156,4 +164,4 @@ class CobranzaController extends Controller
 
         return back()->with('success', $mensaje);
     }
-}
+}

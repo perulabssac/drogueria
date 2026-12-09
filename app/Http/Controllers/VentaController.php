@@ -108,6 +108,9 @@ class VentaController extends Controller
             'receta_verificada' => ['boolean'],
             'cotizacion_id' => ['nullable', 'integer', 'exists:cotizaciones,id'],
             'nota_venta_id' => ['nullable', 'integer', 'exists:comprobantes,id'],
+            // Paga una parte ahora y el resto después (queda en Cobranzas con esta fecha)
+            'pago_parcial' => ['boolean'],
+            'fecha_saldo' => ['nullable', 'required_if:pago_parcial,true', 'date', 'after:today'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.producto_id' => ['required', 'integer', 'exists:productos,id'],
             'items.*.cantidad' => ['required', 'numeric', 'gt:0'],
@@ -120,21 +123,28 @@ class VentaController extends Controller
             'pagos.required_if' => 'Indica con qué medio se pagó la venta.',
             'guia_remision.regex' => 'La guía debe tener serie y número separados por guion, por ejemplo T001-123.',
             'items.*.precio_unitario.required_unless' => 'Falta el precio.',
+            'fecha_saldo.required_if' => 'Indica para cuándo queda el pago del saldo.',
+            'fecha_saldo.after' => 'La fecha del saldo debe ser desde mañana.',
         ]);
 
         // 1. Se registra la venta y se descuenta el stock (todo o nada)
         $comprobante = $ventas->registrar($datos, $request->user());
 
+        // Aviso del saldo que queda por cobrar
+        $saldo = $comprobante->pago_parcial
+            ? ' Queda un saldo de S/ '.number_format((float) $comprobante->saldo, 2).' por cobrar el '.$comprobante->fecha_vencimiento->format('d/m/Y').' (ver Cobranzas).'
+            : '';
+
         // La nota de venta es interna: no se envía a SUNAT
         if ($comprobante->esInterno()) {
             return redirect("/comprobantes/{$comprobante->id}")
-                ->with('success', "Nota de venta {$comprobante->numero} registrada (documento interno, no se envía a SUNAT).");
+                ->with('success', "Nota de venta {$comprobante->numero} registrada (documento interno, no se envía a SUNAT).{$saldo}");
         }
 
         // 2. Se envía a SUNAT en el momento
         $sunat->enviar($comprobante);
         $comprobante->refresh();
-        $origen = ! empty($datos['nota_venta_id']) ? ' Reemplaza a la nota de venta, que quedó anulada.' : '';
+        $origen = (! empty($datos['nota_venta_id']) ? ' Reemplaza a la nota de venta, que quedó anulada.' : '').$saldo;
 
         $mensaje = match ($comprobante->estado) {
             'aceptado' => "{$comprobante->tipo_nombre} {$comprobante->numero} emitida y aceptada por SUNAT.",
@@ -188,12 +198,13 @@ class VentaController extends Controller
             'id' => $nota->id,
             'numero' => $nota->numero,
             'total' => (float) $nota->total,
-            'forma_pago' => $nota->forma_pago,
+            // Una nota con saldo ya pagado por completo se convierte como contado
+            'forma_pago' => $nota->pago_parcial ? 'contado' : $nota->forma_pago,
             'cliente' => $nota->cliente,
             'vendedor_id' => $nota->vendedor_id,
             'observaciones' => $nota->observaciones,
             'items' => $items,
-            'cuotas' => $nota->cuotas->map(fn ($c) => ['monto' => (float) $c->monto, 'fecha' => Carbon::parse($c->fecha_vencimiento)->toDateString()])->values(),
+            'cuotas' => $nota->pago_parcial ? [] : $nota->cuotas->map(fn ($c) => ['monto' => (float) $c->monto, 'fecha' => Carbon::parse($c->fecha_vencimiento)->toDateString()])->values(),
             'pagos' => $nota->pagos->map(fn ($p) => ['medio_nombre' => $p->medio_nombre, 'monto' => (float) $p->monto, 'referencia' => $p->referencia])->values(),
         ];
     }
