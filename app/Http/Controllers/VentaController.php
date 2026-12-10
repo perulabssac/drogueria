@@ -83,6 +83,8 @@ class VentaController extends Controller
             'montoIdentificarBoleta' => VentaService::BOLETA_MONTO_IDENTIFICAR,
             'mediosPago' => ComprobantePago::MEDIOS,
             'cajaAbierta' => (bool) Caja::abiertaDe($request->user()),
+            // El administrador puede dejar saldo a cualquier cliente identificado (queda autorizado al emitir)
+            'puedeAutorizarSaldo' => $request->user()->tieneRol('admin'),
         ]);
     }
 

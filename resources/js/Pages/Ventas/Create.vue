@@ -24,6 +24,7 @@ const props = defineProps({
     montoIdentificarBoleta: Number,
     mediosPago: Object,
     cajaAbierta: Boolean,
+    puedeAutorizarSaldo: Boolean, // administrador: puede dejar saldo a cualquier cliente identificado
     cotizacion: { type: Object, default: null }, // venta que nace de una cotización
     notaVenta: { type: Object, default: null }, // nota de venta que se convierte en boleta o factura
 });
@@ -268,8 +269,10 @@ const vuelto = (p) => (p.medio === 'efectivo' && p.recibido ? redondear(p.recibi
 const efectivoInsuficiente = computed(() => form.pagos.some((p) => p.medio === 'efectivo' && p.recibido && vuelto(p) < 0));
 
 // ================= SALDO PENDIENTE (paga una parte ahora y el resto después) =================
-// Solo para clientes que el administrador autorizó en su ficha
-const puedeDejarSaldo = computed(() => !!cliente.value?.permite_saldo && cliente.value?.numero_documento !== '00000000' && !desdeNota);
+// Clientes autorizados; el administrador puede hacerlo con cualquier cliente identificado (queda autorizado al emitir)
+const clienteIdentificado = computed(() => !!cliente.value && cliente.value.numero_documento !== '00000000' && !desdeNota);
+const puedeDejarSaldo = computed(() => clienteIdentificado.value && (!!cliente.value?.permite_saldo || props.puedeAutorizarSaldo));
+const autorizaraCliente = computed(() => usaSaldo.value && !cliente.value?.permite_saldo);
 const usaSaldo = computed(() => form.pago_parcial && puedeDejarSaldo.value && form.forma_pago === 'contado');
 const saldoPendiente = computed(() => redondear(totales.value.total - sumaPagos.value));
 const parcialValido = computed(() => sumaPagos.value > 0 && saldoPendiente.value >= 0.01 && !!form.fecha_saldo);
@@ -694,9 +697,15 @@ const emitir = () => {
                                 <small v-else class="text-slate-500 block">
                                     {{ esInterno ? 'La nota de venta' : 'La boleta' }} sale por el total y como contado; el saldo solo se controla aquí.
                                 </small>
+                                <small v-if="autorizaraCliente" class="text-amber-800 block">
+                                    <i class="pi pi-user-plus text-xs" /> Al emitir, este cliente quedará autorizado para dejar saldo en próximas ventas.
+                                </small>
                                 <small class="text-red-600 block">{{ form.errors.fecha_saldo }}</small>
                             </template>
                         </div>
+                        <small v-else-if="clienteIdentificado" class="text-slate-400 block">
+                            ¿Paga solo una parte? El administrador debe autorizar a este cliente.
+                        </small>
                         <div class="flex items-center justify-between">
                             <Button label="Agregar otro medio" icon="pi pi-plus" text size="small" @click="agregarPago" />
                             <small v-if="!pagosCuadran && !usaSaldo" class="text-red-600">

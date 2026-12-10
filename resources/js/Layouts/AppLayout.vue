@@ -42,7 +42,7 @@ const areas = [
         opciones: [
             { texto: 'Productos', icono: 'pi pi-box', url: '/productos', roles: ['almacen'] },
             { texto: 'Importar productos', icono: 'pi pi-file-import', url: '/importar', roles: ['almacen'] },
-            { texto: 'Stock', icono: 'pi pi-th-large', url: '/inventario', roles: ['almacen', 'contador'] },
+            { texto: 'Stock', icono: 'pi pi-th-large', url: '/inventario', roles: ['vendedor', 'almacen', 'contador'] }, // el vendedor lo ve sin costos
             { texto: 'Kárdex', icono: 'pi pi-list', url: '/kardex', roles: ['almacen', 'contador'] },
             { texto: 'Vencimientos', icono: 'pi pi-calendar-times', url: '/vencimientos', roles: ['almacen', 'contador'] },
             { texto: 'Ajustes', icono: 'pi pi-sliders-h', url: '/ajustes', roles: ['almacen', 'contador'] },
@@ -261,4 +261,4 @@ const opcionesUsuario = [
             </main>
         </div>
     </div>
-</template>
+</template>

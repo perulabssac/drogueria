@@ -199,8 +199,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/compras', [CompraController::class, 'index'])->name('compras.index');
         Route::get('/compras/{compra}', [CompraController::class, 'show'])->name('compras.show');
 
-        // Inventario: stock, kárdex, ajustes, vencimientos y tomas (almacén, contador y admin)
-        Route::get('/inventario', [StockController::class, 'index'])->name('inventario.stock');
+        // Inventario: kárdex, ajustes, vencimientos y tomas (almacén, contador y admin).
+        // El Excel del stock va con costos: no lo descarga el vendedor.
         Route::get('/inventario/excel', [StockController::class, 'excel'])->name('inventario.excel');
         Route::get('/kardex', [KardexController::class, 'index'])->name('kardex.index');
         Route::get('/kardex/{producto}/excel', [KardexController::class, 'excel'])->name('kardex.excel');
@@ -210,6 +210,11 @@ Route::middleware('auth')->group(function () {
         Route::get('/tomas', [TomaInventarioController::class, 'index'])->name('tomas.index');
         Route::get('/tomas/{toma}', [TomaInventarioController::class, 'show'])->name('tomas.show');
         Route::get('/tomas/{toma}/hoja', [TomaInventarioController::class, 'hoja'])->name('tomas.hoja');
+    });
+
+    // Consulta de stock: también el vendedor (sin costos ni valor del inventario)
+    Route::middleware('rol:vendedor,almacen,contador')->group(function () {
+        Route::get('/inventario', [StockController::class, 'index'])->name('inventario.stock');
     });
 
     // Cuentas por pagar a proveedores: consultan almacén y contador

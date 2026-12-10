@@ -15,7 +15,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Stock actual (la "foto" del inventario): por producto y por lote, con vencimientos,
- * stock mínimo y valor a costo. Lo ven almacén, contador y administrador.
+ * stock mínimo y valor a costo. Lo ven almacén, contador y administrador; el vendedor lo consulta
+ * sin costos ni valor del inventario (ve el precio de venta).
  */
 class StockController extends Controller
 {
@@ -50,7 +51,10 @@ class StockController extends Controller
             ->paginate(20)
             ->withQueryString();
 
-        $productos->getCollection()->transform(fn (Producto $p) => $this->fila($p));
+        // El vendedor no ve costos (cuánto le cuesta el producto a la empresa)
+        $verCostos = in_array($request->user()->rol, ['admin', 'almacen', 'contador'], true);
+
+        $productos->getCollection()->transform(fn (Producto $p) => $this->fila($p, $verCostos));
 
         return Inertia::render('Inventario/Stock', [
             'productos' => $productos,
@@ -60,7 +64,8 @@ class StockController extends Controller
             'conteos' => collect(array_keys(self::VISTAS))
                 ->reject(fn ($v) => $v === 'todos')
                 ->mapWithKeys(fn ($v) => [$v => $this->consulta('', $sucursalId, $v)->count()]),
-            'valor' => $this->valor($sucursalId),
+            'valor' => $verCostos ? $this->valor($sucursalId) : null,
+            'verCostos' => $verCostos,
             'diasPorVencer' => self::DIAS_POR_VENCER,
         ]);
     }
@@ -173,7 +178,7 @@ class StockController extends Controller
 
     // ================= Apoyo =================
 
-    private function fila(Producto $p): array
+    private function fila(Producto $p, bool $verCostos = true): array
     {
         $factor = $p->factor();
         $lotes = $p->lotes->map(fn (Lote $l) => [
@@ -181,8 +186,8 @@ class StockController extends Controller
             'numero_lote' => $l->numero_lote,
             'fecha_vencimiento' => $l->fecha_vencimiento->toDateString(),
             'cantidad' => (float) $l->cantidad,
-            'costo_unitario' => (float) $l->costo_unitario,
-            'valor' => round((float) $l->cantidad / $factor * (float) $l->costo_unitario, 2),
+            'costo_unitario' => $verCostos ? (float) $l->costo_unitario : null,
+            'valor' => $verCostos ? round((float) $l->cantidad / $factor * (float) $l->costo_unitario, 2) : null,
             'estado' => $this->estadoLote($l),
         ]);
         $vigentes = $lotes->where('estado', '!=', 'vencido');
@@ -198,7 +203,10 @@ class StockController extends Controller
             'stock_vencido' => round($lotes->where('estado', 'vencido')->sum('cantidad'), 2),
             'bajo_minimo' => $p->stock_minimo > 0 && $stock < $p->stock_minimo * $factor,
             'proximo_vencimiento' => $vigentes->first()['fecha_vencimiento'] ?? null,
-            'valor' => round($lotes->sum('valor'), 2),
+            'valor' => $verCostos ? round($lotes->sum('valor'), 2) : null,
+            // Precio de venta (para que el vendedor lo consulte)
+            'precio_venta' => (float) $p->precio_venta,
+            'precio_fraccion' => $p->fraccionable ? (float) $p->precio_fraccion : null,
             'lotes' => $lotes->values(),
         ];
     }
@@ -220,4 +228,4 @@ class StockController extends Controller
 
         return array_key_exists($vista, self::VISTAS) ? $vista : 'todos';
     }
-}
+}

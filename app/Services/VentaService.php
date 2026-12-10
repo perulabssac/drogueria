@@ -93,7 +93,7 @@ class VentaService
             $nota = ! empty($datos['nota_venta_id']) ? $this->prepararConversion((int) $datos['nota_venta_id'], $tipo, $esCredito, $usuario) : null;
 
             if ($pagoParcial) {
-                $this->validarSaldoPermitido($cliente);
+                $this->validarSaldoPermitido($cliente, $usuario);
             }
 
             // El dinero de las ventas al contado entra a la caja de quien cobra
@@ -369,20 +369,25 @@ class VentaService
      * El cliente puede dejar saldo solo si está identificado, si el administrador lo autorizó
      * en su ficha y si no tiene deudas vencidas.
      */
-    private function validarSaldoPermitido(Cliente $cliente): void
+    private function validarSaldoPermitido(Cliente $cliente, User $usuario): void
     {
         if ($cliente->esClientesVarios()) {
             throw ValidationException::withMessages(['cliente_id' => 'Para dejar saldo pendiente identifica al cliente (no "Clientes varios").']);
         }
-        if (! $cliente->permite_saldo) {
+        if (! $cliente->permite_saldo && ! $usuario->tieneRol('admin')) {
             throw ValidationException::withMessages([
-                'pagos' => 'Este cliente no está autorizado para dejar saldo. El administrador puede habilitarlo en su ficha (Clientes → Crédito).',
+                'pagos' => 'Este cliente no está autorizado para dejar saldo. Pide al administrador que lo autorice.',
             ]);
         }
         if ($cliente->tieneDeudaVencida()) {
             throw ValidationException::withMessages([
                 'pagos' => 'El cliente tiene saldos vencidos sin pagar. Cóbrale lo pendiente (menú Cobranzas) antes de dejarle otro saldo.',
             ]);
+        }
+
+        // Si lo decide el administrador en la misma venta, el cliente queda autorizado para las siguientes
+        if (! $cliente->permite_saldo) {
+            $cliente->update(['permite_saldo' => true]);
         }
     }
 

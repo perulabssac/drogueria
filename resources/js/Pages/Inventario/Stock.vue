@@ -16,7 +16,8 @@ const props = defineProps({
     filtros: Object,
     vistas: Object,
     conteos: Object,
-    valor: Object,
+    valor: { type: Object, default: null }, // null para el vendedor (no ve costos)
+    verCostos: { type: Boolean, default: true },
     diasPorVencer: Number,
 });
 
@@ -114,14 +115,19 @@ const colorDias = (iso) => {
     <Head title="Stock" />
     <AppLayout titulo="Stock">
         <!-- Resumen -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
+        <div class="grid grid-cols-1 gap-3 mb-4" :class="verCostos ? 'sm:grid-cols-3' : 'sm:grid-cols-2'">
+            <div v-if="verCostos" class="bg-white rounded-xl border border-slate-200 p-4">
                 <p class="text-xs text-slate-500">Valor del inventario (a costo, sin IGV)</p>
                 <p class="text-2xl font-semibold">{{ soles(valor.total) }}</p>
             </div>
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
+            <div v-if="verCostos" class="bg-white rounded-xl border border-slate-200 p-4">
                 <p class="text-xs text-slate-500">Mercadería vencida (por dar de baja)</p>
                 <p class="text-2xl font-semibold" :class="valor.vencido > 0 ? 'text-red-600' : 'text-slate-400'">{{ soles(valor.vencido) }}</p>
+            </div>
+            <!-- Vendedor: cuántos productos tienen lotes vencidos (sin montos) -->
+            <div v-else class="bg-white rounded-xl border border-slate-200 p-4">
+                <p class="text-xs text-slate-500">Productos con lotes vencidos (no vender)</p>
+                <p class="text-2xl font-semibold" :class="conteos.vencidos > 0 ? 'text-red-600' : 'text-slate-400'">{{ conteos.vencidos }}</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-4">
                 <p class="text-xs text-slate-500">Productos bajo stock mínimo</p>
@@ -167,7 +173,7 @@ const colorDias = (iso) => {
                                 <Button label="Registrar compra" icon="pi pi-truck" severity="warn" size="small" />
                             </Link>
                         </template>
-                        <a :href="urlExcel">
+                        <a v-if="verCostos" :href="urlExcel">
                             <Button label="Descargar Excel" icon="pi pi-file-excel" severity="help" size="small" />
                         </a>
                     </div>
@@ -224,12 +230,19 @@ const colorDias = (iso) => {
                         <span v-else class="text-slate-300">—</span>
                     </template>
                 </Column>
-                <Column header="Valor" class="text-right">
+                <Column v-if="verCostos" header="Valor" class="text-right">
                     <template #body="{ data }">
                         <span :class="data.valor > 0 ? '' : 'text-slate-300'">{{ soles(data.valor) }}</span>
                     </template>
                 </Column>
-                <Column class="text-right">
+                <!-- Vendedor: precio de venta en lugar del costo -->
+                <Column v-else header="Precio de venta" class="text-right">
+                    <template #body="{ data }">
+                        <p class="font-medium">{{ precio(data.precio_venta) }} <span class="text-xs text-slate-500">/ {{ data.unidad_venta }}</span></p>
+                        <p v-if="data.precio_fraccion" class="text-xs text-slate-500">{{ precio(data.precio_fraccion) }} / {{ data.unidad_fraccion }}</p>
+                    </template>
+                </Column>
+                <Column v-if="verCostos" class="text-right">
                     <template #body="{ data }">
                         <Link :href="`/kardex?producto=${data.id}`">
                             <Button icon="pi pi-list" severity="info" size="small" v-tooltip.left="'Ver kárdex'" />
@@ -248,9 +261,11 @@ const colorDias = (iso) => {
                                     <th class="text-left py-1 pr-3">Vence</th>
                                     <th class="text-left py-1 pr-3">Estado</th>
                                     <th class="text-right py-1 pr-3">Cantidad</th>
-                                    <th class="text-right py-1 pr-3">Costo unit.</th>
-                                    <th class="text-right py-1 pr-3">Valor</th>
-                                    <th></th>
+                                    <template v-if="verCostos">
+                                        <th class="text-right py-1 pr-3">Costo unit.</th>
+                                        <th class="text-right py-1 pr-3">Valor</th>
+                                        <th></th>
+                                    </template>
                                 </tr>
                             </thead>
                             <tbody>
@@ -262,11 +277,13 @@ const colorDias = (iso) => {
                                     </td>
                                     <td class="py-1.5 pr-3"><Tag :value="ESTADOS[l.estado].texto" :severity="ESTADOS[l.estado].severidad" /></td>
                                     <td class="py-1.5 pr-3 text-right whitespace-nowrap">{{ textoStock(l.cantidad, data) }}</td>
-                                    <td class="py-1.5 pr-3 text-right text-slate-500">{{ precio(l.costo_unitario) }}</td>
-                                    <td class="py-1.5 pr-3 text-right">{{ soles(l.valor) }}</td>
-                                    <td class="py-1.5 text-right">
-                                        <Link :href="`/kardex?producto=${data.id}&lote=${l.id}`" class="text-xs text-emerald-700 hover:underline">kárdex del lote</Link>
-                                    </td>
+                                    <template v-if="verCostos">
+                                        <td class="py-1.5 pr-3 text-right text-slate-500">{{ precio(l.costo_unitario) }}</td>
+                                        <td class="py-1.5 pr-3 text-right">{{ soles(l.valor) }}</td>
+                                        <td class="py-1.5 text-right">
+                                            <Link :href="`/kardex?producto=${data.id}&lote=${l.id}`" class="text-xs text-emerald-700 hover:underline">kárdex del lote</Link>
+                                        </td>
+                                    </template>
                                 </tr>
                             </tbody>
                         </table>
@@ -275,4 +292,4 @@ const colorDias = (iso) => {
             </DataTable>
         </div>
     </AppLayout>
-</template>
+</template>
